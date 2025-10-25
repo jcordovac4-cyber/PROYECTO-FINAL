@@ -1,0 +1,616 @@
+import pygame, sys, os, math, random, time, traceback
+
+# ----- Configuración general -----
+FPS = 30
+BLOCKS_X = 19
+BLOCKS_Y = 22
+BLOCK_SIZE = 24
+WINDOW_WIDTH = BLOCKS_X * BLOCK_SIZE
+WINDOW_HEIGHT = BLOCKS_Y * BLOCK_SIZE + 40
+ASSETS = os.path.join(os.path.dirname(__file__), "assets")
+
+# Colores
+BLACK = (0,0,0)
+WHITE = (255,255,255)
+YELLOW = (255,255,0)
+BLUE = (0,0,200)
+RED = (255, 0, 0)
+GREEN = (0, 255, 0)
+
+# Mapa del nivel (0=pared,1=galleta,2=vacio,3=bloque,4=pildora)
+MAP = [
+    [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+	[0,1,1,1,1,1,1,1,1,0,1,1,1,1,1,1,1,1,0],
+	[0,4,0,0,1,0,0,0,1,0,1,0,0,0,1,0,0,4,0],
+	[0,1,0,0,1,0,0,0,1,0,1,0,0,0,1,0,0,1,0],
+	[0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+	[0,1,0,0,1,0,1,0,0,0,0,0,1,0,1,0,0,1,0],
+	[0,1,1,1,1,0,1,1,1,0,1,1,1,0,1,1,1,1,0],
+	[0,0,0,0,1,0,0,0,1,0,1,0,0,0,1,0,0,0,0],
+	[2,2,2,0,1,0,1,1,1,1,1,1,1,0,1,0,2,2,2],
+	[0,0,0,0,1,0,1,0,0,3,0,0,1,0,1,0,0,0,0],
+	[2,2,2,2,1,1,1,0,3,3,3,0,1,1,1,2,2,2,2],
+	[0,0,0,0,1,0,1,0,0,0,0,0,1,0,1,0,0,0,0],
+	[2,2,2,0,1,0,1,1,1,2,1,1,1,0,1,0,2,2,2],
+	[0,0,0,0,1,0,1,0,0,0,0,0,1,0,1,0,0,0,0],
+	[0,1,1,1,1,1,1,1,1,0,1,1,1,1,1,1,1,1,0],
+	[0,1,0,0,1,0,0,0,1,0,1,0,0,0,1,0,0,1,0],
+	[0,4,1,0,1,1,1,1,1,1,1,1,1,1,1,0,1,4,0],
+	[0,0,1,0,1,0,1,0,0,0,0,0,1,0,1,0,1,0,0],
+	[0,1,1,1,1,0,1,1,1,0,1,1,1,0,1,1,1,1,0],
+	[0,1,0,0,0,0,0,0,1,0,1,0,0,0,0,0,0,1,0],
+	[0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+	[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+]
+
+# --------------------------
+# Clase: GameMap
+# --------------------------
+class GameMap:
+    def __init__(self, block_size):
+        self.block_size = block_size
+        self.reset()
+
+    def reset(self):
+        self.map = [row[:] for row in MAP]
+        self.height = len(self.map)
+        self.width = len(self.map[0])
+        self.total_pellets = self.count_pellets()
+
+    def count_pellets(self):
+        """Cuenta el total de pellets y píldoras en el mapa"""
+        count = 0
+        for y in range(self.height):
+            for x in range(self.width):
+                if self.map[y][x] in (1, 4):
+                    count += 1
+        return count
+
+    def draw(self, screen):
+        screen.fill(BLACK)
+        t = self.block_size
+        for y in range(self.height):
+            for x in range(self.width):
+                v = self.map[y][x]
+                if v == 0:
+                    pygame.draw.rect(screen, BLUE, (x*t, y*t, t, t))
+                elif v == 1:
+                    screen.blit(pellet_img, (x*t + t//2 - pellet_img.get_width()//2, y*t + t//2 - pellet_img.get_height()//2))
+                elif v == 4:
+                    screen.blit(pill_img, (x*t + t//2 - pill_img.get_width()//2, y*t + t//2 - pill_img.get_height()//2))
+
+    def is_floor(self, x, y):
+        """Verifica si la posición (x,y) es transitable"""
+        if 0 <= x < self.width and 0 <= y < self.height:
+            return self.map[y][x] in (1, 2, 4)
+        return False
+
+    def is_wall(self, x, y):
+        """Verifica si la posición (x,y) es una pared"""
+        if 0 <= x < self.width and 0 <= y < self.height:
+            return self.map[y][x] == 0
+        return True
+
+    def get(self, y, x): 
+        return self.map[y][x]
+    
+    def set(self, y, x, v): 
+        self.map[y][x] = v
+
+    def get_remaining_pellets(self):
+        """Obtiene la cantidad de pellets restantes"""
+        count = 0
+        for y in range(self.height):
+            for x in range(self.width):
+                if self.map[y][x] in (1, 4):
+                    count += 1
+        return count
+
+# --------------------------
+# Clase: Player
+# --------------------------
+class Player:
+    def __init__(self, game_map):
+        self.map = game_map
+        self.reset()
+
+    def reset(self):
+        # Posición inicial en píxeles
+        self.x = 9 * 10  # Columna 9
+        self.y = 15 * 10  # Fila 15
+        self.direction = (0, 0)  # Comienza detenido
+        self.next_dir = (-1, 0)  # Intención de movimiento
+        self.lives = 3
+        self.score = 0
+        self.eaten = 0
+        self.anim = 0
+        self.invulnerable = 0  # Tiempo de invulnerabilidad después de ser atrapado
+
+    def get_grid_pos(self):
+        """Obtiene la posición en la cuadrícula"""
+        return (self.x // 10, self.y // 10)
+
+    def on_grid(self):
+        """Verifica si está alineado con la cuadrícula"""
+        return (self.x % 10 == 0) and (self.y % 10 == 0)
+
+    def can_move(self, direction):
+        """Verifica si puede moverse en una dirección"""
+        dx, dy = direction
+        grid_x, grid_y = self.get_grid_pos()
+        
+        # Verificar la siguiente celda en la dirección deseada
+        next_x = grid_x + dx
+        next_y = grid_y + dy
+        
+        return self.map.is_floor(next_x, next_y)
+
+    def move(self, tick):
+        # Reducir tiempo de invulnerabilidad
+        if self.invulnerable > 0:
+            self.invulnerable -= 1
+
+        # procesar cambios de dirección
+        if self.on_grid():
+            grid_x, grid_y = self.get_grid_pos()
+            
+            # Verificar si la dirección solicitada es válida
+            if self.next_dir != self.direction and self.can_move(self.next_dir):
+                self.direction = self.next_dir
+            
+            # Si la dirección actual ya no es válida, detenerse
+            if not self.can_move(self.direction):
+                self.direction = (0, 0)
+
+        # Mover en la dirección actual
+        dx, dy = self.direction
+        new_x = self.x + dx * 2
+        new_y = self.y + dy * 2
+
+        # Verificar colisiones solo si estamos alineados con la cuadrícula
+        if self.on_grid():
+            grid_x, grid_y = self.get_grid_pos()
+            next_x = grid_x + dx
+            next_y = grid_y + dy
+            
+            if self.map.is_wall(next_x, next_y):
+                # No mover si hay pared
+                new_x, new_y = self.x, self.y
+                self.direction = (0, 0)
+
+        self.x, self.y = new_x, new_y
+
+        # Comer pellets/píldoras
+        grid_x, grid_y = self.get_grid_pos()
+        if 0 <= grid_y < self.map.height and 0 <= grid_x < self.map.width:
+            b = self.map.get(grid_y, grid_x)
+            if b in (1, 4):
+                self.map.set(grid_y, grid_x, 2)
+                self.score += 10 if b == 1 else 50
+                self.eaten += 1
+                try:
+                    if b == 1:
+                        eat_sound.play()
+                    else:
+                        power_sound.play()
+                except Exception:
+                    traceback.print_exc()
+                
+                if b == 4:
+                    return "PILL"
+                
+                # Verificar si se comieron todos los pellets
+                if self.map.get_remaining_pellets() == 0:
+                    return "VICTORY"
+                    
+        return None
+
+    def draw(self, screen, tick):
+        t = self.map.block_size
+        frame = int(self.anim // 6) % len(pac_imgs_scaled)
+        img = pac_imgs_scaled[frame]
+        
+        # Rotar imagen según la dirección
+        if self.direction == (1, 0):  # Derecha
+            img = pygame.transform.rotate(img, 0)
+        elif self.direction == (-1, 0):  # Izquierda
+            img = pygame.transform.rotate(img, 180)
+        elif self.direction == (0, -1):  # Arriba
+            img = pygame.transform.rotate(img, 90)
+        elif self.direction == (0, 1):  # Abajo
+            img = pygame.transform.rotate(img, 270)
+        
+        # Parpadeo durante invulnerabilidad
+        if self.invulnerable > 0 and (tick % 10 < 5):
+            # No dibujar durante el parpadeo (hace efecto de parpadeo)
+            pass
+        else:
+            cx = int(self.x * (t / 10) - img.get_width() // 2)
+            cy = int(self.y * (t / 10) - img.get_height() // 2)
+            screen.blit(img, (cx, cy))
+        
+        self.anim += 1
+
+    def lose_life(self, tick):
+        """Pierde una vida y se vuelve invulnerable temporalmente"""
+        self.lives -= 1
+        self.invulnerable = FPS * 2  # 2 segundos de invulnerabilidad
+        return self.lives <= 0
+
+# --------------------------
+# Clase: Ghost
+# --------------------------
+class Ghost:
+    def __init__(self, game_map, idx):
+        self.map = game_map
+        self.idx = idx
+        self.reset()
+
+    def reset(self):
+        # Posiciones iniciales diferentes para cada fantasma
+        start_positions = [(9, 8), (8, 9), (9, 9), (10, 9)]
+        start_x, start_y = start_positions[self.idx]
+        self.x = start_x * 10
+        self.y = start_y * 10
+        self.dir = random.choice([(-1,0),(1,0),(0,-1),(0,1)])
+        self.eatable = None
+        self.eaten = None
+        self.anim = 0
+        self.last_change = 0
+
+    def make_eatable(self, tick):
+        self.eatable = tick
+
+    def eat(self, tick):
+        self.eaten = tick
+        self.eatable = None
+        # Regresar a la posición inicial cuando es comido
+        start_positions = [(9, 8), (8, 9), (9, 9), (10, 9)]
+        start_x, start_y = start_positions[self.idx]
+        self.x = start_x * 10
+        self.y = start_y * 10
+
+    def get_grid_pos(self):
+        return (self.x // 10, self.y // 10)
+
+    def is_vulnerable(self, tick):
+        return self.eatable is not None and (tick - self.eatable) / FPS < 8
+
+    def on_grid(self):
+        return (self.x % 10 == 0) and (self.y % 10 == 0)
+
+    def can_move(self, direction):
+        dx, dy = direction
+        grid_x, grid_y = self.get_grid_pos()
+        next_x = grid_x + dx
+        next_y = grid_y + dy
+        return self.map.is_floor(next_x, next_y)
+
+    def move(self, tick):
+        speed = 1 if self.is_vulnerable(tick) else 2
+        
+        if self.on_grid():
+            grid_x, grid_y = self.get_grid_pos()
+            
+            # Cambiar dirección periódicamente
+            if tick - self.last_change > 15:
+                possible_dirs = []
+                for direction in [(-1,0), (1,0), (0,-1), (0,1)]:
+                    if self.can_move(direction):
+                        possible_dirs.append(direction)
+                
+                if possible_dirs:
+                    # Evitar dar la vuelta inmediatamente
+                    opposite_dir = (-self.dir[0], -self.dir[1])
+                    if opposite_dir in possible_dirs and len(possible_dirs) > 1:
+                        possible_dirs.remove(opposite_dir)
+                    
+                    self.dir = random.choice(possible_dirs)
+                    self.last_change = tick
+
+        # Mover en la dirección actual
+        dx, dy = self.dir
+        new_x = self.x + dx * speed
+        new_y = self.y + dy * speed
+
+        # Verificar colisiones
+        if self.on_grid():
+            grid_x, grid_y = self.get_grid_pos()
+            next_x = grid_x + dx
+            next_y = grid_y + dy
+            
+            if self.map.is_wall(next_x, next_y):
+                new_x, new_y = self.x, self.y
+                # Buscar nueva dirección inmediatamente
+                possible_dirs = []
+                for direction in [(-1,0), (1,0), (0,-1), (0,1)]:
+                    if self.can_move(direction):
+                        possible_dirs.append(direction)
+                
+                if possible_dirs:
+                    self.dir = random.choice(possible_dirs)
+                    self.last_change = tick
+
+        self.x, self.y = new_x, new_y
+
+    def draw(self, screen, tick):
+        t = self.map.block_size
+        frame = (self.anim // 8) % len(ghost_imgs_scaled[self.idx])
+        img = ghost_imgs_scaled[self.idx][frame]
+        
+        cx = int(self.x * (t / 10) - img.get_width() // 2)
+        cy = int(self.y * (t / 10) - img.get_height() // 2)
+        
+        if self.is_vulnerable(tick):
+            elapsed = (tick - self.eatable) / FPS if self.eatable else 0
+            if elapsed > 5 and (tick % 20 > 10):
+                img2 = img.copy()
+                img2.fill((255,255,255,255), special_flags=pygame.BLEND_RGBA_ADD)
+                screen.blit(img2, (cx, cy))
+            else:
+                screen.blit(img, (cx, cy))
+        elif self.eaten:
+            # Fantasma comido - dibujar sombra
+            pygame.draw.rect(screen, (34,34,34), (cx, cy, img.get_width(), img.get_height()))
+        else:
+            screen.blit(img, (cx, cy))
+        
+        self.anim += 1
+
+# --------------------------
+# Cargar imágenes y sonidos
+# --------------------------
+def load_images_and_scale(pac_size=36, ghost_size=30):
+    global pac_imgs, ghost_imgs, pac_imgs_scaled, ghost_imgs_scaled, pellet_img, pill_img
+    
+    # Crear imágenes básicas si no existen los archivos
+    try:
+        pac_imgs = [pygame.image.load(os.path.join(ASSETS, f"pacman_{i}.png")).convert_alpha() for i in range(4)]
+        ghost_imgs = [[pygame.image.load(os.path.join(ASSETS, f"ghost_{gi}_{f}.png")).convert_alpha() for f in range(2)] for gi in range(4)]
+        pellet_img = pygame.image.load(os.path.join(ASSETS, "pellet.png")).convert_alpha()
+        pill_img = pygame.image.load(os.path.join(ASSETS, "pill.png")).convert_alpha()
+    except:
+        print("Creando imágenes básicas...")
+        # Crear imágenes simples si no existen
+        pac_imgs = [pygame.Surface((30, 30), pygame.SRCALPHA) for _ in range(4)]
+        for i, img in enumerate(pac_imgs):
+            pygame.draw.circle(img, YELLOW, (15, 15), 15)
+        
+        ghost_imgs = [[pygame.Surface((30, 30), pygame.SRCALPHA) for _ in range(2)] for _ in range(4)]
+        colors = [(255,0,0), (0,255,255), (255,184,255), (255,184,82)]  # Rojo, cyan, rosa, naranja
+        for gi, frames in enumerate(ghost_imgs):
+            for f in range(2):
+                pygame.draw.rect(frames[f], colors[gi], (0, 0, 30, 30), border_radius=15)
+        
+        pellet_img = pygame.Surface((8, 8), pygame.SRCALPHA)
+        pygame.draw.circle(pellet_img, WHITE, (4, 4), 4)
+        
+        pill_img = pygame.Surface((16, 16), pygame.SRCALPHA)
+        pygame.draw.circle(pill_img, WHITE, (8, 8), 8)
+
+    # Escalar imágenes
+    pac_imgs_scaled = [pygame.transform.smoothscale(img, (pac_size, pac_size)) for img in pac_imgs]
+    ghost_imgs_scaled = [[pygame.transform.smoothscale(img, (ghost_size, ghost_size)) for img in frames] for frames in ghost_imgs]
+    
+    return pac_imgs, ghost_imgs, pac_imgs_scaled, ghost_imgs_scaled, pellet_img, pill_img
+
+def load_sounds_safe():
+    class Silent:
+        def play(self): pass
+    
+    try:
+        pygame.mixer.init()
+        eat = pygame.mixer.Sound(os.path.join(ASSETS, "eat.wav"))
+        power = pygame.mixer.Sound(os.path.join(ASSETS, "power.wav"))
+        eat_ghost = pygame.mixer.Sound(os.path.join(ASSETS, "eat_ghost.wav"))
+        death = pygame.mixer.Sound(os.path.join(ASSETS, "death.wav"))
+        start = pygame.mixer.Sound(os.path.join(ASSETS, "start.wav"))
+        victory = pygame.mixer.Sound(os.path.join(ASSETS, "victory.wav")) if os.path.exists(os.path.join(ASSETS, "victory.wav")) else Silent()
+        return eat, power, eat_ghost, death, start, victory
+    except Exception as e:
+        print("Aviso: no se pudieron cargar sonidos, audio desactivado:", e)
+        return Silent(), Silent(), Silent(), Silent(), Silent(), Silent()
+
+# --------------------------
+# Bucle principal
+# --------------------------
+def main():
+    global pac_imgs, ghost_imgs, pac_imgs_scaled, ghost_imgs_scaled, pellet_img, pill_img
+    global eat_sound, power_sound, eat_ghost_sound, death_sound, start_sound, victory_sound
+
+    pygame.init()
+    screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+    pygame.display.set_caption("Pacman Retro v3 - Completo")
+    clock = pygame.time.Clock()
+    font = pygame.font.SysFont(None, 28)
+
+    # Cargar recursos
+    try:
+        pac_imgs, ghost_imgs, pac_imgs_scaled, ghost_imgs_scaled, pellet_img, pill_img = load_images_and_scale(pac_size=36, ghost_size=30)
+    except Exception as e:
+        print("Error cargando imágenes:", e)
+        return
+
+    eat_sound, power_sound, eat_ghost_sound, death_sound, start_sound, victory_sound = load_sounds_safe()
+    
+    try:
+        start_sound.play()
+    except:
+        pass
+
+    # Inicializar juego
+    gmap = GameMap(BLOCK_SIZE)
+    player = Player(gmap)
+    ghosts = [Ghost(gmap, i) for i in range(4)]
+
+    running = True
+    tick = 0
+    game_over = False
+    victory = False
+    show_game_over_screen = False
+    show_victory_screen = False
+
+    while running:
+        tick += 1
+
+        # Manejo de eventos
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    running = False
+                elif event.key == pygame.K_n:
+                    # Reinicio completo
+                    gmap.reset()
+                    player.reset()
+                    for ghost in ghosts:
+                        ghost.reset()
+                    game_over = False
+                    victory = False
+                    show_game_over_screen = False
+                    show_victory_screen = False
+                elif not game_over and not victory and not show_game_over_screen and not show_victory_screen:
+                    if event.key in (pygame.K_LEFT, pygame.K_a):
+                        player.next_dir = (-1, 0)
+                    elif event.key in (pygame.K_RIGHT, pygame.K_d):
+                        player.next_dir = (1, 0)
+                    elif event.key in (pygame.K_UP, pygame.K_w):
+                        player.next_dir = (0, -1)
+                    elif event.key in (pygame.K_DOWN, pygame.K_s):
+                        player.next_dir = (0, 1)
+
+        if not game_over and not victory and not show_game_over_screen and not show_victory_screen:
+            # Actualizar jugador
+            res = player.move(tick)
+            if res == "PILL":
+                for ghost in ghosts:
+                    ghost.make_eatable(tick)
+            elif res == "VICTORY":
+                victory = True
+                show_victory_screen = True
+                try:
+                    victory_sound.play()
+                except:
+                    pass
+
+            # Actualizar fantasmas
+            for ghost in ghosts:
+                ghost.move(tick)
+
+            # Verificar colisiones con fantasmas (solo si no es invulnerable)
+            if player.invulnerable <= 0:
+                for ghost in ghosts:
+                    dist = math.hypot(ghost.x - player.x, ghost.y - player.y)
+                    if dist < 12:  # Tolerancia de colisión
+                        if ghost.is_vulnerable(tick):
+                            ghost.eat(tick)
+                            player.score += 200
+                            try:
+                                eat_ghost_sound.play()
+                            except:
+                                pass
+                        elif ghost.eaten is None:
+                            # Fantasma atrapa a Pac-Man
+                            try:
+                                death_sound.play()
+                            except:
+                                pass
+                            
+                            # Verificar si se acaban las vidas
+                            if player.lose_life(tick):
+                                game_over = True
+                                show_game_over_screen = True
+                            else:
+                                # Reinicio parcial - solo posiciones
+                                player.x = 9 * 10
+                                player.y = 15 * 10
+                                player.direction = (0, 0)
+                                for g in ghosts:
+                                    g.reset()
+                            break  # Solo una colisión por frame
+
+        # Dibujar
+        gmap.draw(screen)
+        for ghost in ghosts:
+            ghost.draw(screen, tick)
+        player.draw(screen, tick)
+
+        # HUD
+        pygame.draw.rect(screen, BLACK, (0, WINDOW_HEIGHT-40, WINDOW_WIDTH, 40))
+        screen.blit(font.render(f"Puntaje: {player.score}", True, YELLOW), (10, WINDOW_HEIGHT-34))
+        screen.blit(font.render(f"Vidas: {player.lives}", True, YELLOW), (220, WINDOW_HEIGHT-34))
+        screen.blit(font.render("N: Reiniciar | ESC: Salir", True, WHITE), (420, WINDOW_HEIGHT-34))
+
+        # Pantalla de Game Over cuando pierdes todas las vidas
+        if show_game_over_screen:
+            # Crear overlay semi-transparente
+            overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 180))  # Negro semi-transparente
+            screen.blit(overlay, (0, 0))
+            
+            # Título GAME OVER en rojo
+            game_over_font = pygame.font.SysFont("Arial", 72, bold=True)
+            game_over_text = game_over_font.render("GAME OVER", True, RED)
+            screen.blit(game_over_text, (WINDOW_WIDTH//2 - game_over_text.get_width()//2, 
+                                       WINDOW_HEIGHT//2 - 80))
+            
+            # Puntaje final
+            score_font = pygame.font.SysFont("Arial", 36)
+            score_text = score_font.render(f"Puntaje Final: {player.score}", True, YELLOW)
+            screen.blit(score_text, (WINDOW_WIDTH//2 - score_text.get_width()//2, 
+                                   WINDOW_HEIGHT//2 - 20))
+            
+            # Instrucciones para reiniciar
+            restart_font = pygame.font.SysFont("Arial", 28)
+            restart_text = restart_font.render("Presiona N para jugar otra vez", True, WHITE)
+            screen.blit(restart_text, (WINDOW_WIDTH//2 - restart_text.get_width()//2, 
+                                     WINDOW_HEIGHT//2 + 40))
+            
+            exit_text = restart_font.render("Presiona ESC para salir", True, WHITE)
+            screen.blit(exit_text, (WINDOW_WIDTH//2 - exit_text.get_width()//2, 
+                                  WINDOW_HEIGHT//2 + 80))
+
+        # Pantalla de Victoria cuando ganas
+        if show_victory_screen:
+            # Crear overlay semi-transparente
+            overlay = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+            overlay.fill((0, 50, 0, 180))  # Verde semi-transparente
+            screen.blit(overlay, (0, 0))
+            
+            # Título de victoria en verde
+            victory_font = pygame.font.SysFont("Arial", 72, bold=True)
+            victory_text = victory_font.render("¡VICTORIA!", True, GREEN)
+            screen.blit(victory_text, (WINDOW_WIDTH//2 - victory_text.get_width()//2, 
+                                     WINDOW_HEIGHT//2 - 100))
+            
+            # Mensaje de felicitación
+            congrats_font = pygame.font.SysFont("Arial", 36)
+            congrats_text = congrats_font.render("¡Felicidades, has ganado!", True, YELLOW)
+            screen.blit(congrats_text, (WINDOW_WIDTH//2 - congrats_text.get_width()//2, 
+                                      WINDOW_HEIGHT//2 - 30))
+            
+            # Puntaje final
+            score_font = pygame.font.SysFont("Arial", 36)
+            score_text = score_font.render(f"Puntaje Final: {player.score}", True, WHITE)
+            screen.blit(score_text, (WINDOW_WIDTH//2 - score_text.get_width()//2, 
+                                   WINDOW_HEIGHT//2 + 20))
+            
+            # Instrucciones para continuar
+            restart_font = pygame.font.SysFont("Arial", 28)
+            restart_text = restart_font.render("Presiona N para jugar otra vez", True, WHITE)
+            screen.blit(restart_text, (WINDOW_WIDTH//2 - restart_text.get_width()//2, 
+                                     WINDOW_HEIGHT//2 + 70))
+            
+            exit_text = restart_font.render("Presiona ESC para salir", True, WHITE)
+            screen.blit(exit_text, (WINDOW_WIDTH//2 - exit_text.get_width()//2, 
+                                  WINDOW_HEIGHT//2 + 110))
+
+        pygame.display.flip()
+        clock.tick(FPS)
+
+    pygame.quit()
+    sys.exit()
+
+if __name__ == "__main__":
+    main()
